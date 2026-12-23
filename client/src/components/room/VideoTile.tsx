@@ -1,10 +1,11 @@
+import {Portrait, cameraStyle, readStyle} from '../PlayerStyle';
 import { useEffect, useRef } from 'react';
 import { Player } from '../../types';
 
 interface VideoTileProps {
+    appearance?: unknown;
     player: Player;
     isMe: boolean;
-    isAdmin: boolean;
     isRoomAdmin: boolean;
     stream: MediaStream | null;
     large?: boolean;
@@ -14,9 +15,9 @@ interface VideoTileProps {
 }
 
 export function VideoTile({
+                              appearance,
                               player,
                               isMe,
-                              isAdmin,
                               isRoomAdmin,
                               stream,
                               large = false,
@@ -27,7 +28,9 @@ export function VideoTile({
     const videoRef =
         useRef<HTMLVideoElement | null>(null);
 
-    const isDead = !player.alive;
+    const style = readStyle(isMe ? appearance : player.appearance);
+    const customPhoto = (isMe ? appearance : player.appearance) as {photo?: string} | undefined;
+    const isВибув = !player.alive;
 
     useEffect(() => {
         const video = videoRef.current;
@@ -43,7 +46,7 @@ export function VideoTile({
         return () => {
             video.srcObject = null;
         };
-    }, [stream]);
+    }, [stream, isВибув]);
 
     return (
         <div
@@ -56,17 +59,17 @@ export function VideoTile({
                     : 'h-44 w-44 border-gray-700'
             }
                 ${isMe ? 'ring-2 ring-blue-500' : ''}
-                ${isDead ? 'border-red-800' : ''}
+                ${isВибув ? 'border-red-800' : ''}
             `}
         >
-            {isDead ? (
+            {isВибув ? (
                 <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black">
                     <div className="text-5xl grayscale">
                         ☠
                     </div>
 
                     <div className="mt-2 text-3xl font-black tracking-[0.25em] text-red-700">
-                        DEAD
+                        Вибув
                     </div>
 
                     <div className="mt-2 text-xs uppercase tracking-widest text-gray-600">
@@ -75,7 +78,7 @@ export function VideoTile({
                 </div>
             ) : null}
 
-            {!isDead && stream ? (
+            {!isВибув && stream ? (
                 <video
                     ref={videoRef}
                     autoPlay
@@ -84,30 +87,19 @@ export function VideoTile({
                     className="absolute inset-0 h-full w-full object-cover"
                 />
             ) : (
-                !isDead && (
+                !isВибув && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-800">
-                        <div
-                            className={`
-                                flex items-center justify-center rounded-xl bg-gray-700
-                                ${
-                                large
-                                    ? 'h-32 w-48'
-                                    : 'h-24 w-36'
-                            }
-                            `}
-                        >
-                            <span className="text-sm text-gray-500">
-                                Camera
-                            </span>
-                        </div>
+                        {customPhoto?.photo ? <img src={customPhoto.photo} alt="Аватар гравця" className="h-1/2 w-1/2 rounded-full object-cover" /> : isMe || player.appearance ? <div style={{width:'50%'}}><Portrait avatar={style.avatar} frame={style.frame} /></div>
+                            : <span className="text-3xl text-gray-400">{player.name.slice(0,1)}</span>}
                     </div>
                 )
             )}
 
-            {!isDead && stream ? (
+            {!isВибув && stream ? (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-20 bg-gradient-to-t from-black/80 to-transparent" />
             ) : null}
 
+            {!isВибув && <div data-camera={style.camera} className="pointer-events-none absolute inset-0 z-10" style={cameraStyle(style.camera)} />}
             {!isRoomAdmin && player.number ? (
                 <div className="absolute left-2 top-2 z-20 flex h-7 min-w-7 items-center justify-center rounded-md bg-black/60 px-2 text-xs font-bold text-gray-200 backdrop-blur">
                     #{player.number}
@@ -116,11 +108,11 @@ export function VideoTile({
 
             {isRoomAdmin ? (
                 <div className="absolute right-2 top-2 z-20 rounded bg-yellow-500 px-2 py-1 text-xs font-bold text-black">
-                    👑 ADMIN
+                    Ведучий
                 </div>
             ) : null}
 
-            {!isDead && stream ? (
+            {!isВибув && stream ? (
                 <div className="absolute bottom-2 right-2 z-20 text-sm">
                     🎙️
                 </div>
@@ -133,11 +125,11 @@ export function VideoTile({
 
                 {isMe ? (
                     <div className="text-[10px] font-bold uppercase tracking-wider text-blue-400">
-                        YOU
+                        ВИ
                     </div>
                 ) : null}
 
-                {(isMe || isAdmin) &&
+                {isMe &&
                 player.role ? (
                     <div className="text-[10px] text-yellow-400">
                         {player.role}
@@ -158,7 +150,7 @@ export function VideoTile({
                 >
                     {transferringAdmin
                         ? '...'
-                        : '👑 ADMIN'}
+                        : 'Ведучий'}
                 </button>
             ) : null}
         </div>

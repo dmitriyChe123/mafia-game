@@ -1,3 +1,4 @@
+import { NightCity } from './Auth';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -519,109 +520,50 @@ export default function Lobby({
     // ==================================================
 
     return (
-        <div className="relative flex h-screen flex-col items-center justify-center gap-4 bg-gray-900 text-white">
-
-            {/* LOGOUT */}
-
-            <button
-                onClick={handleLogout}
-                disabled={loading}
-                className="absolute right-5 top-5 rounded-lg border border-gray-700 bg-gray-800 px-4 py-2 text-sm text-gray-300 transition hover:border-red-700 hover:bg-red-900/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-            >
-                🚪 Вийти
-            </button>
-
-            {/* TITLE */}
-
-            <h1 className="mb-2 text-4xl">
-                🎭 Mafia Lobby
-            </h1>
-
-            {/* PLAYER NAME */}
-
-            <input
-                type="text"
-                placeholder="Your Name"
-                className="w-80 rounded border p-3 text-black"
-                value={name}
-                onChange={(e) =>
-                    setName(e.target.value)
-                }
-                disabled={loading}
-            />
-
-            {/* ROOM SIZE */}
-
-            <div className="flex w-80 gap-2">
-                <button
-                    type="button"
-                    onClick={() =>
-                        setRoomSize('small')
-                    }
-                    disabled={loading}
-                    className={`flex-1 rounded border px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        roomSize === 'small'
-                            ? 'border-blue-500 bg-blue-600 text-white'
-                            : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-500'
-                    }`}
-                >
-                    Small (8)
-                </button>
-
-                <button
-                    type="button"
-                    onClick={() =>
-                        setRoomSize('large')
-                    }
-                    disabled={loading}
-                    className={`flex-1 rounded border px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        roomSize === 'large'
-                            ? 'border-blue-500 bg-blue-600 text-white'
-                            : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-500'
-                    }`}
-                >
-                    Large (11)
-                </button>
-            </div>
-
-            {/* ROOM ID */}
-
-            <input
-                type="text"
-                placeholder="Room ID (leave empty to create)"
-                className="w-80 rounded border p-3 text-black"
-                value={roomId}
-                onChange={(e) =>
-                    setRoomId(e.target.value)
-                }
-                disabled={loading}
-            />
-
-            {/* ACTION */}
-
-            <button
-                onClick={handleAction}
-                disabled={loading}
-                className="w-80 rounded bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-                {loading
-                    ? 'Завантаження...'
-                    : roomId.trim()
-                        ? 'Join Room'
-                        : 'Create Room'}
-            </button>
-
-            {/* FIND MATCH */}
-
-            {!roomId.trim() ? (
-                <button
-                    onClick={handleFindMatch}
-                    disabled={loading}
-                    className="w-80 rounded border border-purple-600 bg-purple-900/30 px-4 py-3 font-semibold text-purple-200 transition hover:bg-purple-900/60 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                    🔎 Знайти гру ({roomSize === 'small' ? 'Small' : 'Large'})
-                </button>
-            ) : null}
-        </div>
+        <main className="noir noir-lobby">
+            <NightCity />
+            <nav>
+                <strong>Мафія</strong>
+                <div className="flex gap-5">
+                    <button className="noir-link" onClick={() => navigate('/dashboard')} disabled={loading}>Кабінет</button>
+                    <button className="noir-link" onClick={handleLogout} disabled={loading}>Вийти</button>
+                </div>
+            </nav>
+            <section className="noir-panel" aria-labelledby="lobby-title">
+                <div className="noir-caption">Ігровий клуб</div>
+                <h1 id="lobby-title">Лобі</h1>
+                <form onSubmit={event => { event.preventDefault(); handleAction(); }}>
+                    <label>Ім’я за столом
+                        <input type="text" placeholder="Ваше ім’я" value={name}
+                            onChange={e => setName(e.target.value)} disabled={loading} required />
+                    </label>
+                    {!roomId.trim() && (
+                        <fieldset>
+                            <legend>Розмір столу</legend>
+                            <div className="noir-sizes">
+                                {(['small', 'large'] as const).map(size => (
+                                    <button key={size} type="button" onClick={() => setRoomSize(size)}
+                                        disabled={loading} aria-pressed={roomSize === size}>
+                                        <b>{size === 'small' ? 8 : 11}</b> гравців
+                                    </button>
+                                ))}
+                            </div>
+                        </fieldset>
+                    )}
+                    <label>Код запрошення <span>для входу до друзів</span>
+                        <input type="text" placeholder="Код кімнати" value={roomId} autoComplete="off"
+                            onChange={e => setRoomId(e.target.value)} disabled={loading} />
+                    </label>
+                    <button type="submit" disabled={loading} className="noir-primary">
+                        {loading ? 'Зачекайте…' : roomId.trim() ? 'Приєднатися' : 'Створити кімнату'}
+                    </button>
+                </form>
+                {!roomId.trim() && (
+                    <button className="noir-find" onClick={handleFindMatch} disabled={loading}>
+                        Знайти відкриту гру
+                    </button>
+                )}
+            </section>
+        </main>
     );
 }

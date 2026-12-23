@@ -1,4 +1,11 @@
 import "dotenv/config";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { recordGame, ratePlayer, getHistory } from "./game/history";
+import { account, catalog, customize, demo, simulate } from "./game/shop";
+if (require.main === module) process.env.MAFIA_DATA_DIR ||= join(process.cwd(), ".mafia-data");
+const matchIds = new Map<string,string>();
+import { isSubscriber } from "./game/shop";
 import express, {
     NextFunction,
     Request,
@@ -151,7 +158,7 @@ interface TransferAdminBody {
 // ======================================================
 
 type ConnectionDecision =
-    | "wait"
+    | "pause" | "wait"
     | "continue"
     | null;
 
@@ -223,6 +230,21 @@ function cleanupRoomConnectionState(
 // ======================================================
 // AUTH
 // ======================================================
+
+app.get("/me/club",requireAuth,(req:AuthenticatedRequest,res)=>{
+    const id=req.user!.id;
+    res.set("Cache-Control","no-store").json({...account(id),catalog,demo:demo(),history:getHistory(id)});
+});
+app.post("/me/club",requireAuth,(req:AuthenticatedRequest,res)=>{
+    const id=req.user!.id;
+    const input=req.body || {};
+    const ok = input.action==="rate" ? typeof input.game==="string" && typeof input.target==="string" &&
+        ratePlayer(id,input.game,input.target,input.vote)
+        : input.action==="simulate" ? typeof input.item==="string" && simulate(id,input.item)
+        : input.action==="customize" && customize(id,input);
+    if (!ok) return res.status(400).json({ok:false});
+    res.json({...account(id),catalog,demo:demo(),history:getHistory(id)});
+});
 
 async function requireAuth(
     req: AuthenticatedRequest,
@@ -464,7 +486,7 @@ app.get(
 
             return res.json({
                 ok: true,
-                data: room,
+                data: { ...room, minuteUsed: minuteUsed.has(roomId), subscriber: isSubscriber(req.user!.id) },
             });
         } catch (error) {
             console.error(
@@ -665,7 +687,7 @@ app.post(
                     normalizeRoomSize(
                         room.room_size
                     )
-                    ];
+                    ] + 1;
 
             if (
                 (currentPlayerCount ||
@@ -779,7 +801,7 @@ app.post(
             const targetPlayers =
                 ROOM_SIZE_TARGETS[
                     roomSize
-                    ];
+                    ] + 1;
 
             let joinedRoomId:
                 string | null = null;
@@ -1198,8 +1220,14 @@ interface NightAction {
     targetUserId: string;
 }
 
-const roomPhaseTimers =
-    new Map<string, NodeJS.Timeout>();
+const minuteUsed = new Set<string>();
+const roomPhaseTimers = new Map<string, {
+    phaseIndex: number;
+    startedAt: string;
+    deadline: number;
+    remaining?: number;
+    timer?: NodeJS.Timeout;
+}>();
 
 const roomNightActions =
     new Map<
@@ -1235,7 +1263,7 @@ async function getRoomPlayers(
         await supaAdmin
             .from("players_in_room")
             .select(
-                "user_id, role, status"
+                "user_id, role, status, display_name"
             )
             .eq("room_id", roomId);
 
@@ -1253,7 +1281,7 @@ function computeWinner(
     }[]
 ): "mafia" | "civilians" | null {
     const alive = players.filter(
-        (p) => p.status === "alive"
+        (p) => p.role && p.status === "alive"
     );
 
     const mafiaAlive = alive.filter(
@@ -1280,17 +1308,45 @@ function computeWinner(
     return null;
 }
 
-function clearRoomTimer(
-    roomId: string
-) {
-    const existing =
-        roomPhaseTimers.get(roomId);
-
-    if (existing) {
-        clearTimeout(existing);
-    }
-
+function clearRoomTimer(roomId: string) {
+    clearTimeout(roomPhaseTimers.get(roomId)?.timer);
     roomPhaseTimers.delete(roomId);
+}
+
+function schedulePhaseTimer(roomId: string) {
+    const clock = roomPhaseTimers.get(roomId);
+    if (!clock) return;
+    clock.timer = setTimeout(() => {
+        if (roomPhaseTimers.get(roomId) !== clock || clock.remaining !== undefined) return;
+        advancePhase(roomId).catch(error => console.error("AUTO ADVANCE ERROR:", error));
+    }, Math.max(0, clock.deadline - Date.now()));
+}
+
+function pausePhaseTimer(roomId: string) {
+    const clock = roomPhaseTimers.get(roomId);
+    if (!clock || clock.remaining !== undefined) return;
+    clearTimeout(clock.timer);
+    clock.remaining = Math.max(0, clock.deadline - Date.now());
+}
+
+async function resumePhaseTimer(roomId: string) {
+    const clock = roomPhaseTimers.get(roomId);
+    if (!clock || clock.remaining === undefined) return;
+    clock.deadline = Date.now() + clock.remaining;
+    delete clock.remaining;
+    const phaseEndsAt = new Date(clock.deadline).toISOString();
+    const { error } = await supaAdmin.from("rooms").update({ phase_ends_at: phaseEndsAt })
+        .eq("id", roomId).eq("phase_index", clock.phaseIndex);
+    if (error) console.error("RESUME TIMER ERROR:", error);
+    if (roomPhaseTimers.get(roomId) !== clock || clock.remaining !== undefined) return;
+    schedulePhaseTimer(roomId);
+    io.to(roomId).emit("phase-changed", {
+        phase: GAME_PHASES[clock.phaseIndex].key,
+        phaseIndex: clock.phaseIndex,
+        minuteUsed: minuteUsed.has(roomId),
+        phaseStartedAt: clock.startedAt,
+        phaseEndsAt,
+    });
 }
 
 async function transitionToPhase(
@@ -1330,6 +1386,7 @@ async function transitionToPhase(
         "phase-changed",
         {
             phase: phaseConfig.key,
+            minuteUsed: minuteUsed.has(roomId),
             phaseIndex,
             phaseStartedAt:
                 startedAt.toISOString(),
@@ -1341,29 +1398,12 @@ async function transitionToPhase(
     );
 
     clearRoomTimer(roomId);
-
-    if (
-        phaseConfig.hasTimer &&
-        phaseConfig.duration
-    ) {
-        const timer = setTimeout(
-            () => {
-                advancePhase(
-                    roomId
-                ).catch((error) =>
-                    console.error(
-                        "AUTO ADVANCE ERROR:",
-                        error
-                    )
-                );
-            },
-            phaseConfig.duration * 1000
-        );
-
-        roomPhaseTimers.set(
-            roomId,
-            timer
-        );
+    if (endsAt) {
+        roomPhaseTimers.set(roomId, {
+            phaseIndex, startedAt: startedAt.toISOString(), deadline: endsAt.getTime(),
+        });
+        if (roomConnectionStates.get(roomId)?.paused) pausePhaseTimer(roomId);
+        else schedulePhaseTimer(roomId);
     }
 }
 
@@ -1377,6 +1417,12 @@ async function resolveNight(
 
     const players =
         await getRoomPlayers(roomId);
+
+    // Resolve blocks before actions so arrival order cannot affect the outcome.
+    const blocked = new Set<string>();
+    for (const action of actions.values()) {
+        if (action.type === "lover_action") blocked.add(action.targetUserId);
+    }
 
     const killVotes = new Map<
         string,
@@ -1395,6 +1441,7 @@ async function resolveNight(
         actorId,
         action,
     ] of actions.entries()) {
+        if (blocked.has(actorId)) continue;
         if (
             action.type ===
             "mafia_kill"
@@ -1608,7 +1655,8 @@ async function resolveVoting(
 
 async function endGame(
     roomId: string,
-    winner: "mafia" | "civilians"
+    winner: "mafia" | "civilians",
+    participants: Awaited<ReturnType<typeof getRoomPlayers>>
 ) {
     clearRoomTimer(roomId);
 
@@ -1617,7 +1665,7 @@ async function endGame(
             (p) => p.key === "end"
         );
 
-    await supaAdmin
+    const {error: finishError} = await supaAdmin
         .from("rooms")
         .update({
             status: "finished",
@@ -1630,12 +1678,19 @@ async function endGame(
         })
         .eq("id", roomId);
 
+    if (finishError) throw finishError;
+    const matchId = matchIds.get(roomId);
+    if (matchId) {
+        recordGame(matchId,winner,participants);
+        matchIds.delete(roomId);
+    }
     io.to(roomId).emit(
         "game-over",
         { winner }
     );
 
     roomNightActions.delete(roomId);
+    minuteUsed.delete(roomId);
     roomVotes.delete(roomId);
 }
 
@@ -1691,7 +1746,7 @@ async function advancePhase(
     if (winner) {
         await endGame(
             roomId,
-            winner
+            winner, players
         );
 
         return;
@@ -1790,8 +1845,7 @@ app.post(
             }
 
             if (
-                room.status !==
-                "waiting"
+                room.status !== "waiting" && room.status !== "finished"
             ) {
                 return res.status(400).json({
                     ok: false,
@@ -1841,15 +1895,28 @@ app.post(
             // приватну socket-подію "your-role".
             // ==========================================
 
+            // Mini-games retain the playing admin for local testing.
+            const target = ROOM_SIZE_TARGETS[normalizeRoomSize(room.room_size)];
+            const separateHost = players.length >= ROOM_SIZE_TARGETS.small;
+            const participants = separateHost
+                ? players.filter(p => p.user_id !== room.admin_id)
+                : players;
+            if (separateHost && (players.length !== target + 1 || participants.length !== target)) {
+                return res.status(400).json({
+                    ok: false,
+                    error: `Для початку гри потрібно ${target} гравців і ведучий.`,
+                });
+            }
+
             const roles = assignRoles(
-                players.length,
+                participants.length,
                 normalizeRoomSize(
                     room.room_size
                 )
             );
 
             const shuffledPlayers = [
-                ...players,
+                ...participants,
             ].sort(
                 () => Math.random() - 0.5
             );
@@ -1863,8 +1930,12 @@ app.post(
                     })
                 );
 
-            await Promise.all(
-                assignments.map(
+            // Keep the DB status enum. Null role excludes the host from play.
+            const updates = separateHost
+                ? [...assignments, { userId: room.admin_id, role: null }]
+                : assignments;
+            const results = await Promise.all(
+                updates.map(
                     ({ userId, role }) =>
                         supaAdmin
                             .from(
@@ -1872,6 +1943,7 @@ app.post(
                             )
                             .update({
                                 role,
+                                status: "alive",
                             })
                             .eq(
                                 "room_id",
@@ -1884,6 +1956,10 @@ app.post(
                 )
             );
 
+            for (const result of results) {
+                if (result.error) throw result.error;
+            }
+
             const {
                 data:
                     updatedRoom,
@@ -1893,8 +1969,9 @@ app.post(
                 await supaAdmin
                     .from("rooms")
                     .update({
-                        status:
-                            "playing",
+                        status: "playing",
+                        winner: null,
+                        day_number: 1,
                         updated_at:
                             new Date().toISOString(),
                     })
@@ -1908,7 +1985,7 @@ app.post(
                     )
                     .eq(
                         "status",
-                        "waiting"
+                        room.status
                     )
                     .select()
                     .single();
@@ -1936,10 +2013,12 @@ app.post(
                     roomId
                 );
 
+            matchIds.set(roomId,randomUUID());
             io.to(roomId).emit(
                 "game-started"
             );
 
+            minuteUsed.delete(roomId);
             await transitionToPhase(
                 roomId,
                 0
@@ -1982,9 +2061,61 @@ app.post(
 // NEXT PHASE (admin-only manual advance)
 // ======================================================
 
+function requireUnpausedRoom(req: Request, res: Response, next: NextFunction) {
+    if (roomConnectionStates.get(req.params.id)?.paused) {
+        return res.status(409).json({ ok: false, error: "Game is paused" });
+    }
+    next();
+}
+
+app.post("/rooms/:id/extra-minute", requireAuth, requireUnpausedRoom,
+    async (req: AuthenticatedRequest, res: Response) => {
+        const id = req.params.id;
+        const uid = req.user!.id;
+        const clock = roomPhaseTimers.get(id);
+        const conflict = () => res.status(409).json({ok:false, error:"Хвилина вже недоступна"});
+        if (!clock || GAME_PHASES[clock.phaseIndex].key !== "discussion" ||
+            Date.parse(clock.startedAt) !== req.body?.phaseStart) return conflict();
+        const {data:player, error} = await supaAdmin.from("players_in_room")
+            .select("status,role").eq("room_id",id).eq("user_id",uid).maybeSingle();
+        if (error) return res.status(503).json({ok:false});
+        if (player?.status !== "alive" || !player.role || !isSubscriber(uid))
+            return res.status(403).json({ok:false, error:"Потрібна активна підписка й участь у грі"});
+        if (clock !== roomPhaseTimers.get(id) || minuteUsed.has(id) ||
+            clock.remaining !== undefined || clock.deadline <= Date.now()) return conflict();
+
+        // Reserve synchronously before another subscriber can spend the table's minute.
+        minuteUsed.add(id);
+        const deadline = clock.deadline + 60_000;
+        const phaseEndsAt = new Date(deadline).toISOString();
+        const result = await supaAdmin.from("rooms").update({phase_ends_at: phaseEndsAt})
+            .eq("id",id).eq("phase_index",clock.phaseIndex).eq("phase_started_at",clock.startedAt)
+            .eq("phase_ends_at",new Date(clock.deadline).toISOString()).select("id").maybeSingle();
+        const current = roomPhaseTimers.get(id);
+        if (!current || current !== clock) return conflict();
+        if (result.error || !result.data) {
+            minuteUsed.delete(id);
+            return conflict();
+        }
+        clearTimeout(clock.timer);
+        clock.deadline = deadline;
+        if (current.remaining !== undefined) {
+            current.remaining += 60_000;
+        } else {
+            schedulePhaseTimer(id);
+            io.to(id).emit("phase-changed", {
+                phase:"discussion", phaseIndex:clock.phaseIndex,
+                phaseStartedAt:clock.startedAt, phaseEndsAt, minuteUsed:true,
+            });
+        }
+        return res.json({ok:true, data:{phaseEndsAt}});
+    }
+);
+
 app.post(
     "/rooms/:id/next-phase",
     requireAuth,
+    requireUnpausedRoom,
     async (
         req: AuthenticatedRequest,
         res: Response
@@ -2087,6 +2218,7 @@ app.post(
 app.post(
     "/rooms/:id/repeat-phase",
     requireAuth,
+    requireUnpausedRoom,
     async (
         req: AuthenticatedRequest,
         res: Response
@@ -2177,6 +2309,7 @@ app.post(
 app.post(
     "/rooms/:id/night-action",
     requireAuth,
+    requireUnpausedRoom,
     async (
         req: AuthenticatedRequest,
         res: Response
@@ -2301,7 +2434,7 @@ app.post(
                     .from(
                         "players_in_room"
                     )
-                    .select("status")
+                    .select("role, status")
                     .eq(
                         "room_id",
                         roomId
@@ -2317,7 +2450,7 @@ app.post(
             }
 
             if (
-                !target ||
+                !target?.role ||
                 target.status !==
                 "alive"
             ) {
@@ -2387,6 +2520,7 @@ app.post(
 app.post(
     "/rooms/:id/vote",
     requireAuth,
+    requireUnpausedRoom,
     async (
         req: AuthenticatedRequest,
         res: Response
@@ -2445,7 +2579,7 @@ app.post(
                     .from(
                         "players_in_room"
                     )
-                    .select("status")
+                    .select("role, status")
                     .eq(
                         "room_id",
                         roomId
@@ -2461,7 +2595,7 @@ app.post(
             }
 
             if (
-                !voter ||
+                !voter?.role ||
                 voter.status !==
                 "alive"
             ) {
@@ -2488,9 +2622,7 @@ app.post(
                         .from(
                             "players_in_room"
                         )
-                        .select(
-                            "status"
-                        )
+                        .select("role, status")
                         .eq(
                             "room_id",
                             roomId
@@ -2506,7 +2638,7 @@ app.post(
                 }
 
                 if (
-                    !target ||
+                    !target?.role ||
                     target.status !==
                     "alive"
                 ) {
@@ -3215,6 +3347,11 @@ app.get(
             const roomId =
                 req.params.id;
 
+            const appearances = new Map<string, SocketData["appearance"]>();
+            for (const id of io.sockets.adapter.rooms.get(roomId) || []) {
+                const peer = io.sockets.sockets.get(id);
+                if (peer) appearances.set(peer.data.userId, peer.data.appearance);
+            }
             const requesterId =
                 req.user!.id;
 
@@ -3392,15 +3529,11 @@ app.get(
                 (players || []).map(
                     (player) => ({
                         ...player,
-
-                        // Роль показуємо самому
-                        // гравцю або admin room —
-                        // усім іншим null, навіть якщо
-                        // роль вже призначена в БД.
+                        appearance: appearances.get(player.user_id),
+                        status: room.status !== "waiting" && player.user_id === room.admin_id && !player.role
+                            ? "host" : player.status,
                         role:
-                            player.user_id ===
-                            requesterId ||
-                            isAdmin
+                            player.user_id === requesterId
                                 ? player.role
                                 : null,
 
@@ -3450,6 +3583,7 @@ app.get(
 // ======================================================
 
 interface SocketData {
+    appearance?: {avatar:number; camera:number; frame:number; photo?:string; equipped:string[]};
     userId: string;
     roomId?: string;
 }
@@ -3475,7 +3609,7 @@ interface ClientToServerEvents {
 
     "connection-decision": (
         decision:
-            | "wait"
+            | "pause" | "wait"
             | "continue"
     ) => void;
 }
@@ -3485,6 +3619,11 @@ interface ServerToClientEvents {
         message: string
     ) => void;
 
+    "room-connection-state": (snapshot: {
+        paused: boolean;
+        decision: ConnectionDecision;
+        disconnectedPlayerIds: string[];
+    }) => void;
     "room-peers": (
         peers: {
             socketId: string;
@@ -3571,6 +3710,7 @@ interface ServerToClientEvents {
         data: {
             phase: string;
             phaseIndex: number;
+            minuteUsed: boolean;
             phaseStartedAt: string;
             phaseEndsAt:
                 string | null;
@@ -3686,6 +3826,13 @@ io.use(
                 );
             }
 
+            const style = user.user_metadata?.mafiaStyle;
+            const index = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5 ? v : 0;
+            const {photo,equipped} = account(user.id);
+            socket.data.appearance = {
+                photo, equipped,
+                camera: index(style?.camera), avatar: index(style?.avatar), frame: index(style?.frame)
+            };
             socket.data.userId =
                 user.id;
 
@@ -3709,6 +3856,20 @@ io.use(
 // SOCKET CONNECTION
 // ======================================================
 
+// A new transport may authenticate before the previous one's database write finishes.
+const connectionQueues = new Map<string, Promise<void>>();
+async function lockConnection(userId: string) {
+    const previous = connectionQueues.get(userId);
+    let release!: () => void;
+    const current = new Promise<void>(resolve => { release = resolve; });
+    connectionQueues.set(userId, current);
+    await previous;
+    return () => {
+        if (connectionQueues.get(userId) === current) connectionQueues.delete(userId);
+        release();
+    };
+}
+
 io.on(
     "connection",
     (socket) => {
@@ -3720,20 +3881,19 @@ io.on(
         // JOIN ROOM
         // ==================================================
 
+        let joining = false;
         socket.on(
             "join-room",
             async (
                 roomId
             ) => {
+                if (joining || socket.data.roomId) return;
+                joining = true;
+                const unlock = await lockConnection(socket.data.userId);
                 try {
+                    if (!socket.connected) return;
                     const userId =
                         socket.data.userId;
-
-                    if (
-                        socket.data.roomId
-                    ) {
-                        return;
-                    }
 
                     const {
                         data: room,
@@ -3925,10 +4085,8 @@ io.on(
                         );
 
                         /*
-                         * WAIT mode:
-                         *
                          * When the last disconnected player
-                         * returns, automatically resume.
+                         * returns, resume even before a decision.
                          */
 
                         if (
@@ -3938,8 +4096,7 @@ io.on(
                                 .disconnectedUsers
                                 .size ===
                             0 &&
-                            state.decision ===
-                            "wait"
+                            state.paused && state.decision !== "pause"
                         ) {
                             state.paused =
                                 false;
@@ -3947,6 +4104,7 @@ io.on(
                             state.decision =
                                 null;
 
+                            await resumePhaseTimer(roomId);
                             io.to(
                                 roomId
                             ).emit(
@@ -3955,6 +4113,11 @@ io.on(
                         }
                     }
 
+                    socket.emit("room-connection-state", {
+                        paused: state.paused,
+                        decision: state.decision,
+                        disconnectedPlayerIds: [...state.disconnectedUsers],
+                    });
                     console.log(
                         `[SOCKET] ${userId} joined room ${roomId} status=${room.status}`
                     );
@@ -3968,6 +4131,9 @@ io.on(
                         "room-error",
                         "Не вдалося підключитися до кімнати"
                     );
+                } finally {
+                    unlock();
+                    joining = false;
                 }
             }
         );
@@ -4040,14 +4206,21 @@ io.on(
                             roomId
                         );
 
-                    if (
-                        state
-                            .disconnectedUsers
-                            .size ===
-                        0
-                    ) {
+                    if (!socket.connected || socket.data.roomId !== roomId) return;
+                    if (decision === "pause") {
+                        if (state.paused) return;
+                        pausePhaseTimer(roomId);
+                        state.paused = true;
+                        state.decision = "pause";
+                        io.to(roomId).emit("room-connection-state", {
+                            paused: true,
+                            decision: state.decision,
+                            disconnectedPlayerIds: [...state.disconnectedUsers],
+                        });
                         return;
                     }
+                    if (decision === "wait" && !state.disconnectedUsers.size) return;
+                    if (decision === "continue" && !state.paused) return;
 
                     // ==================================================
                     // WAIT
@@ -4057,6 +4230,7 @@ io.on(
                         decision ===
                         "wait"
                     ) {
+                        if (!state.paused) pausePhaseTimer(roomId);
                         state.paused =
                             true;
 
@@ -4097,9 +4271,9 @@ io.on(
                         state.paused =
                             false;
 
-                        state.decision =
-                            "continue";
+                        state.decision = state.disconnectedUsers.size ? "continue" : null;
 
+                        await resumePhaseTimer(roomId);
                         io.to(
                             roomId
                         ).emit(
@@ -4199,6 +4373,15 @@ async function leaveSocketRoom(
     socket: Socket,
     explicit: boolean
 ) {
+    const unlock = await lockConnection(socket.data.userId);
+    try {
+        await finishSocketLeave(socket, explicit);
+    } finally {
+        unlock();
+    }
+}
+
+async function finishSocketLeave(socket: Socket, explicit: boolean) {
     const roomId =
         socket.data.roomId;
 
@@ -4343,11 +4526,11 @@ async function leaveSocketRoom(
         "playing";
 
     if (isPlaying) {
+        if (!state.paused) pausePhaseTimer(roomId);
         state.paused =
             true;
 
-        state.decision =
-            null;
+        if (state.decision !== "pause") state.decision = null;
     }
 
     // ==================================================
@@ -4434,7 +4617,9 @@ async function leaveSocketRoom(
 // SERVER
 // ======================================================
 
-httpServer.listen(
+export { httpServer, io };
+
+if (require.main === module) httpServer.listen(
     PORT,
     () => {
         console.log(

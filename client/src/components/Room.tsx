@@ -1,3 +1,5 @@
+import './room/table.css';
+import { bindRoomJoin } from '../bindRoomJoin';
 import { RoomTable } from './room/RoomTable';
 import { RoomSidebar } from './room/RoomSidebar';
 import { RoomConnectionBanner } from './room/RoomConnectionBanner';
@@ -48,6 +50,7 @@ interface BackendPlayer {
 
     last_seen_at?: string | null;
 
+    appearance?: unknown;
     display_name?: string | null;
 
     users: {
@@ -173,113 +176,109 @@ export function Room({
     }, []);
 
     // ==================================================
-    // SYNC PHASE/TIMER/WINNER ON MOUNT (reconnect/refresh)
-    //
-    // На відміну від loadPlayers (опитування кожні 2с
-    // для players/roles), фазу й таймер синхронізуємо
-    // один раз при заході в кімнату — далі вони authoritative
-    // оновлюються лише через socket-подію "phase-changed".
-    // Без цього рефреш сторінки посеред гри показував би
-    // застарілу фазу з localStorage.
-    // ==================================================
+    // Ignore HTTP responses superseded by newer socket events.
+    const [subscriber, setSubscriber] = useState(false);
+    const [minuteUsed, setMinuteUsed] = useState(false);
+    const [minuteBusy, setMinuteBusy] = useState(false);
+    const [phaseStart, setPhaseStart] = useState<number | null>(null);
+    useEffect(() => {
+        setVoteTally({});
+        setNightActionResult(null);
+    }, [phaseStart]);
+
+    const phaseRevision = useRef(0);
+    const [phaseReady, setPhaseReady] = useState(false);
+    const [appearance, setAppearance] = useState<unknown>();
+
+    const syncRoomPhase = useCallback(async () => {
+        const revision = ++phaseRevision.current;
+        try {
+            const {
+                data: { session },
+            } =
+                await supabase.auth.getSession();
+
+            if (
+                !session?.access_token
+            ) {
+                return;
+            }
+
+            const res = await fetch(
+                `${API}/rooms/${room.id}`,
+                {
+                    headers: {
+                        Authorization: `Bearer ${session.access_token}`,
+                    },
+                }
+            );
+
+            const json =
+                await res.json();
+
+            if (
+                revision !== phaseRevision.current ||
+                !json.ok ||
+                !json.data
+            ) {
+                return;
+            }
+
+            setPhaseReady(true);
+            const backendRoom =
+                json.data;
+            setSubscriber(!!backendRoom.subscriber);
+            setMinuteUsed(!!backendRoom.minuteUsed);
+            setPhaseStart(Date.parse(backendRoom.phase_started_at) || null);
+
+            setRoom(
+                (current) => ({
+                    ...current,
+                    phase:
+                        (backendRoom.phase as any) ||
+                        current.phase,
+                    currentPhaseIndex:
+                        backendRoom.phase_index ??
+                        current.currentPhaseIndex,
+                    adminId:
+                        backendRoom.admin_id ||
+                        current.adminId,
+                })
+            );
+
+            if (
+                backendRoom.phase_ends_at
+            ) {
+                const remaining =
+                    Math.max(
+                        0,
+                        Math.round(
+                            (new Date(
+                                backendRoom.phase_ends_at
+                            ).getTime() -
+                                Date.now()) /
+                            1000
+                        )
+                    );
+
+                setTimer(remaining);
+            } else {
+                setTimer(null);
+            }
+
+            setWinner(backendRoom.winner ?? null);
+        } catch (error) {
+            console.error(
+                'ROOM PHASE SYNC ERROR:',
+                error
+            );
+        }
+    }, [room.id]);
 
     useEffect(() => {
-        if (!room.id) return;
-
-        let cancelled = false;
-
-        const syncRoomPhase = async () => {
-            try {
-                const {
-                    data: { session },
-                } =
-                    await supabase.auth.getSession();
-
-                if (
-                    !session?.access_token
-                ) {
-                    return;
-                }
-
-                const res = await fetch(
-                    `${API}/rooms/${room.id}`,
-                    {
-                        headers: {
-                            Authorization: `Bearer ${session.access_token}`,
-                        },
-                    }
-                );
-
-                const json =
-                    await res.json();
-
-                if (
-                    cancelled ||
-                    !json.ok ||
-                    !json.data
-                ) {
-                    return;
-                }
-
-                const backendRoom =
-                    json.data;
-
-                setRoom(
-                    (current) => ({
-                        ...current,
-                        phase:
-                            (backendRoom.phase as any) ||
-                            current.phase,
-                        currentPhaseIndex:
-                            backendRoom.phase_index ??
-                            current.currentPhaseIndex,
-                        adminId:
-                            backendRoom.admin_id ||
-                            current.adminId,
-                    })
-                );
-
-                if (
-                    backendRoom.phase_ends_at
-                ) {
-                    const remaining =
-                        Math.max(
-                            0,
-                            Math.round(
-                                (new Date(
-                                    backendRoom.phase_ends_at
-                                ).getTime() -
-                                    Date.now()) /
-                                1000
-                            )
-                        );
-
-                    setTimer(remaining);
-                } else {
-                    setTimer(null);
-                }
-
-                if (
-                    backendRoom.winner
-                ) {
-                    setWinner(
-                        backendRoom.winner
-                    );
-                }
-            } catch (error) {
-                console.error(
-                    'ROOM PHASE SYNC ERROR:',
-                    error
-                );
-            }
-        };
-
         syncRoomPhase();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [room.id]);
+        return () => { phaseRevision.current += 1; };
+    }, [syncRoomPhase]);
 
     // ==================================================
     // ADMIN
@@ -299,6 +298,7 @@ export function Room({
     // LOAD PLAYERS
     // ==================================================
 
+    const [playersLoadedFor, setPlayersLoadedFor] = useState<string | null>(null);
     const loadPlayers = useCallback(
         async () => {
             if (!room.id) return;
@@ -339,6 +339,7 @@ export function Room({
                     return;
                 }
 
+                setAppearance(session.user.user_metadata?.mafiaStyle);
                 const backendPlayers =
                     result.data || [];
 
@@ -357,14 +358,14 @@ export function Room({
 
                             const player: Player = {
                                 id: item.user_id,
+                                appearance: item.appearance,
 
                                 name:
                                     cleanName ||
                                     'Player',
 
                                 alive:
-                                    item.status ===
-                                    'alive',
+                                    item.status === 'alive' || item.status === 'host',
 
                                 role:
                                     item.role ||
@@ -389,6 +390,7 @@ export function Room({
                     adminId,
                 }));
 
+                setPlayersLoadedFor(room.id);
                 const disconnectedIds =
                     backendPlayers
                         .filter(
@@ -405,13 +407,7 @@ export function Room({
                     disconnectedIds
                 );
 
-                if (
-                    disconnectedIds.length === 0
-                ) {
-                    setConnectionPaused(
-                        false
-                    );
-                }
+
             } catch (error) {
                 console.error(
                     'PLAYERS FETCH ERROR:',
@@ -489,8 +485,11 @@ export function Room({
     // LIVEKIT (camera + mic + remote video/audio)
     // ==================================================
 
+    // Leave the media room entirely at night, including while rejoining.
+    const allowMedia = phaseReady && room.phase !== 'night' &&
+        playersLoadedFor === room.id && !!currentPlayer;
     useEffect(() => {
-        if (!currentUserId) return;
+        if (!currentUserId || !allowMedia) return;
 
         let cancelled = false;
 
@@ -658,42 +657,10 @@ export function Room({
                         true
                     );
 
-                    await lkRoom.localParticipant.setMicrophoneEnabled(
-                        true
-                    );
-
-                    const videoTrack =
-                        lkRoom.localParticipant
-                            .getTrackPublication(
-                                Track.Source
-                                    .Camera
-                            )
-                            ?.track
-                            ?.mediaStreamTrack;
-
-                    const audioTrack =
-                        lkRoom.localParticipant
-                            .getTrackPublication(
-                                Track.Source
-                                    .Microphone
-                            )
-                            ?.track
-                            ?.mediaStreamTrack;
-
-                    const tracks = [
-                        videoTrack,
-                        audioTrack,
-                    ].filter(
-                        (
-                            t
-                        ): t is MediaStreamTrack =>
-                            !!t
-                    );
-
-                    const stream =
-                        new MediaStream(
-                            tracks
-                        );
+                    if (cancelled) return;
+                    const videoTrack = lkRoom.localParticipant
+                        .getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack;
+                    const stream = new MediaStream(videoTrack ? [videoTrack] : []);
 
                     localStreamRef.current =
                         stream;
@@ -764,24 +731,24 @@ export function Room({
     }, [
         currentUserId,
         room.id,
+        allowMedia,
     ]);
 
     // ==================================================
     // DEAD => MIC OFF
     // ==================================================
 
+    // Never publish audio from cached lobby data on reload.
+    const canSpeak = allowMedia && currentPlayer?.alive === true;
     useEffect(() => {
-        livekitRoomRef.current?.localParticipant
-            .setMicrophoneEnabled(
-                !currentPlayerIsDead
-            )
-            .catch((error) =>
-                console.error(
-                    'MIC TOGGLE ERROR:',
-                    error
-                )
-            );
-    }, [currentPlayerIsDead]);
+        const participant = livekitRoomRef.current?.localParticipant;
+        if (!localStream || !participant) return;
+        let cancelled = false;
+        participant.setMicrophoneEnabled(canSpeak).catch(() => {
+            if (!cancelled) setMediaError('Не вдалося перемкнути мікрофон. Перевірте дозволи браузера.');
+        });
+        return () => { cancelled = true; };
+    }, [canSpeak, localStream]);
 
     // ==================================================
     // SOCKET.IO (room / game events)
@@ -795,6 +762,7 @@ export function Room({
 
         let cancelled = false;
 
+        let unbindJoin: (() => void) | undefined;
         const connectSocket =
             async () => {
                 const {
@@ -822,19 +790,15 @@ export function Room({
                 socketRef.current =
                     socket;
 
-                socket.on(
-                    'connect',
-                    () => {
-                        console.log(
-                            '[WEBRTC] socket connected'
-                        );
-
-                        socket.emit(
-                            'join-room',
-                            room.id
-                        );
-                    }
-                );
+                socket.on('disconnect', () => {
+                    phaseRevision.current++;
+                    setPhaseReady(false);
+                });
+                unbindJoin = bindRoomJoin(socket, room.id, syncRoomPhase, (state) => {
+                    setConnectionPaused(state.paused);
+                    setIsPaused(state.paused);
+                    setDisconnectedPlayerIds(state.disconnectedPlayerIds);
+                });
 
                 socket.on(
                     'room-error',
@@ -877,11 +841,7 @@ export function Room({
                             }
                         );
 
-                        setConnectionPaused(
-                            true
-                        );
 
-                        setIsPaused(true);
                     }
                 );
 
@@ -961,14 +921,20 @@ export function Room({
                 socket.on(
                     'game-started',
                     () => {
-                        console.log(
-                            '[ROOM] GAME STARTED'
-                        );
+                        phaseRevision.current++;
+                        setWinner(null);
+                        setTimer(null);
+                        setVoteTally({});
+                        setNightActionResult(null);
+                        setIsPaused(false);
+                        setConnectionPaused(false);
+                        setDisconnectedPlayerIds([]);
 
                         setRoom(
                             (current) => ({
                                 ...current,
-                                phase: 'night',
+                                phase: 'role_distribution',
+                                players: current.players.map(p => ({ ...p, role: undefined, alive: true })),
                                 currentPhaseIndex: 0,
                             })
                         );
@@ -980,10 +946,15 @@ export function Room({
                     (data: {
                         phase: string;
                         phaseIndex: number;
+                        minuteUsed: boolean;
                         phaseStartedAt: string;
                         phaseEndsAt:
                             string | null;
                     }) => {
+                        phaseRevision.current++;
+                        setPhaseReady(true);
+                        setMinuteUsed(!!data.minuteUsed);
+                        setPhaseStart(Date.parse(data.phaseStartedAt) || null);
                         setRoom(
                             (current) => ({
                                 ...current,
@@ -1118,6 +1089,8 @@ export function Room({
                             | 'mafia'
                             | 'civilians';
                     }) => {
+                        phaseRevision.current++;
+                        setTimer(null);
                         setWinner(
                             data.winner
                         );
@@ -1126,6 +1099,7 @@ export function Room({
                             (current) => ({
                                 ...current,
                                 phase: 'end',
+                                currentPhaseIndex: GAME_PHASES.findIndex(p => p.key === 'end'),
                             })
                         );
                     }
@@ -1141,6 +1115,7 @@ export function Room({
                 socketRef.current;
 
             if (socket) {
+                unbindJoin?.();
                 socket.disconnect();
             }
 
@@ -1149,34 +1124,31 @@ export function Room({
     }, [
         currentUserId,
         room.id,
+        syncRoomPhase,
     ]);
-
-    // ==================================================
-    // TIMER INITIALIZATION
-    // ==================================================
-
-    useEffect(() => {
-        const currentPhase =
-            GAME_PHASES.find(
-                (phase) =>
-                    phase.key === room.phase
-            );
-
-        if (
-            currentPhase?.duration &&
-            currentPhase.hasTimer
-        ) {
-            setTimer(
-                currentPhase.duration
-            );
-        } else {
-            setTimer(null);
-        }
-    }, [room.phase]);
 
     // ==================================================
     // NEXT PHASE
     // ==================================================
+
+    const extendDiscussion = async () => {
+        if (minuteBusy || minuteUsed || !phaseStart) return;
+        setMinuteBusy(true);
+        try {
+            const {data:{session}} = await supabase.auth.getSession();
+            if (!session) throw new Error();
+            const response = await fetch(`${API}/rooms/${room.id}/extra-minute`, {
+                method:'POST',
+                headers:{Authorization:`Bearer ${session.access_token}`, 'Content-Type':'application/json'},
+                body:JSON.stringify({phaseStart}),
+            });
+            if (!response.ok) alert((await response.json()).error || 'Не вдалося додати хвилину');
+        } catch {
+            alert('Перевірте з’єднання й повторіть спробу');
+        } finally {
+            setMinuteBusy(false);
+        }
+    };
 
     const handleNextPhase =
         useCallback(async () => {
@@ -1378,16 +1350,16 @@ export function Room({
     const handleStart = async () => {
         if (
             !isAdmin ||
-            room.phase !== 'lobby'
+            (room.phase !== 'lobby' && room.phase !== 'end')
         ) {
             return;
         }
 
         if (
-            room.players.length < 2
+            room.players.length < 2 || (room.players.length >= 8 && ![9, 12].includes(room.players.length))
         ) {
             alert(
-                'Для початку гри потрібно щонайменше 2 гравці.'
+                'Для гри потрібно 8 або 11 гравців і ведучий. Тестова партія доступна для 2–7 учасників.'
             );
 
             return;
@@ -1431,17 +1403,7 @@ export function Room({
                 );
             }
 
-            // Ролі вже призначені на backend і
-            // прийдуть при наступному опитуванні
-            // loadPlayers() (кожні 2с) — кожен побачить
-            // лише свою власну роль.
-            setRoom({
-                ...room,
-
-                phase: 'night',
-
-                currentPhaseIndex: 0,
-            });
+            await syncRoomPhase();
         } catch (error) {
             console.error(
                 'START GAME ERROR:',
@@ -1498,7 +1460,7 @@ export function Room({
             );
 
             alert(
-                'Room ID скопійовано!'
+                'Код кімнати скопійовано!'
             );
         } catch {
             alert(
@@ -1781,7 +1743,7 @@ export function Room({
     // ==================================================
 
     return (
-        <div className="flex h-screen overflow-hidden bg-gray-950 text-gray-100">
+        <div data-phase={room.phase} className="mafia-room flex h-screen overflow-hidden bg-gray-950 text-gray-100">
             <RoomConnectionBanner
                 connectionPaused={connectionPaused}
                 disconnectedPlayers={
@@ -1794,6 +1756,7 @@ export function Room({
             />
 
             <RoomTable
+                appearance={appearance}
                 players={room.players}
                 adminId={room.adminId}
                 currentUserId={currentUserId}
@@ -1809,6 +1772,10 @@ export function Room({
             />
 
             <RoomSidebar
+                phaseStart={phaseStart}
+                minuteUsed={minuteUsed}
+                minuteBusy={minuteBusy}
+                extendDiscussion={subscriber ? extendDiscussion : undefined}
                 room={room}
                 playerName={playerName}
                 currentUserId={currentUserId}
@@ -1835,7 +1802,11 @@ export function Room({
                 onVote={submitVote}
                 handleLogout={handleLogout}
                 handleCopyId={handleCopyId}
-                setIsPaused={setIsPaused}
+                onPause={() => {
+                    if (isAdmin && socketRef.current?.connected) {
+                        socketRef.current.emit('connection-decision', isPaused ? 'continue' : 'pause');
+                    }
+                }}
                 handleRepeatPhase={
                     handleRepeatPhase
                 }

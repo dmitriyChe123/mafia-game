@@ -26,7 +26,7 @@ const NIGHT_ACTION_LABEL: Record<
     detective_inspect:
         '🔍 Перевірити гравця',
     doctor_heal: '💉 Вилікувати гравця',
-    lover_action: '❤️ Обрати гравця',
+    lover_action: '❤️ Заблокувати нічну дію гравця',
 };
 
 interface ActionPanelProps {
@@ -80,7 +80,7 @@ export function ActionPanel({
         setVotedFor(null);
     }, [phase]);
 
-    if (isDead) {
+    if (isDead && !winner) {
         return (
             <div className="mb-6 rounded-lg border border-gray-800 bg-gray-950 p-3 text-center text-sm text-gray-500">
                 ☠ Ви вибули з гри й не можете

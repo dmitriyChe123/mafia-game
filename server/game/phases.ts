@@ -52,7 +52,8 @@ export const GAME_PHASES: PhaseConfig[] = [
     {
         key: 'discussion',
         name: 'Думки гравців',
-        hasTimer: false,
+        duration: 60,
+        hasTimer: true,
     },
     {
         key: 'defense',

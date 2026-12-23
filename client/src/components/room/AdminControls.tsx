@@ -15,10 +15,20 @@ export function AdminControls({
                                   onStart,
                                   onNextPhase,
                               }: AdminControlsProps) {
+    if (roomPhase === 'end') {
+        return (
+            <button onClick={onStart}
+                className="mt-6 w-full rounded bg-green-700 py-2 font-bold hover:bg-green-600">
+                Зіграти ще раз
+            </button>
+        );
+    }
+
     return (
         <div className="mt-6 flex flex-col gap-2">
             <button
                 onClick={onPause}
+                disabled={roomPhase === 'lobby'}
                 className="rounded bg-gray-700 py-2 hover:bg-gray-600"
             >
                 {isPaused

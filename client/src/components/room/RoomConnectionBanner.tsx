@@ -24,7 +24,7 @@ export function RoomConnectionBanner({
 
     return (
         <div className="fixed inset-x-0 top-0 z-[100] border-b border-yellow-700 bg-gray-950/95 px-6 py-4 shadow-2xl backdrop-blur">
-            <div className="mx-auto flex max-w-6xl items-center justify-between gap-6">
+            <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
                 <div>
                     <div className="font-black tracking-wider text-yellow-400">
                         ⏸ ГРА ПРИЗУПИНЕНА

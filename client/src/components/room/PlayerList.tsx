@@ -64,7 +64,7 @@ export function PlayerList({
                                 {player.id ===
                                 currentUserId ? (
                                     <span className="ml-1 text-[10px] text-blue-400">
-                                        YOU
+                                        ВИ
                                     </span>
                                 ) : null}
 

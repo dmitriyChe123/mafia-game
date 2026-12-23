@@ -1,4 +1,4 @@
-import { Player, Role, RoomState } from '../../types';
+import { Role, RoomState } from '../../types';
 import { getCurrentPhase } from '../../game/phaseManager';
 import { AdminControls } from './AdminControls';
 import { LocalCamera } from './LocalCamera';
@@ -6,6 +6,10 @@ import { PlayerList } from './PlayerList';
 import { ActionPanel } from './ActionPanel';
 
 interface RoomSidebarProps {
+    minuteUsed?: boolean;
+    minuteBusy?: boolean;
+    extendDiscussion?: () => void;
+    phaseStart: number | null;
     room: RoomState;
     playerName: string;
     currentUserId: string | null;
@@ -37,15 +41,15 @@ interface RoomSidebarProps {
     ) => Promise<{ ok: boolean }>;
     handleLogout: () => void;
     handleCopyId: () => void;
-    setIsPaused: React.Dispatch<
-        React.SetStateAction<boolean>
-    >;
+    onPause: () => void;
     handleRepeatPhase: () => void;
     handleStart: () => void;
     handleNextPhase: () => void;
 }
 
 export function RoomSidebar({
+                                minuteUsed, minuteBusy, extendDiscussion,
+                                phaseStart,
                                 room,
                                 playerName,
                                 currentUserId,
@@ -64,7 +68,7 @@ export function RoomSidebar({
                                 onVote,
                                 handleLogout,
                                 handleCopyId,
-                                setIsPaused,
+                                onPause,
                                 handleRepeatPhase,
                                 handleStart,
                                 handleNextPhase,
@@ -83,14 +87,14 @@ export function RoomSidebar({
 
                 <div className="mb-6">
                     <div className="mb-1 text-xs uppercase tracking-wider text-gray-500">
-                        Room ID
+                        Код кімнати
                     </div>
 
                     <div className="flex items-center gap-2 break-all text-sm font-semibold text-red-400">
                         <span>{room.id}</span>
 
                         <button
-                            onClick={handleCopyId}
+                            aria-label="Скопіювати код кімнати" onClick={handleCopyId}
                             className="shrink-0 text-gray-400 hover:text-white"
                         >
                             📋
@@ -137,6 +141,14 @@ export function RoomSidebar({
                             {timer}s
                         </div>
                     ) : null}
+                    {room.phase === 'discussion' && (minuteUsed ?
+                        <p className="text-sm text-amber-200">Додаткову хвилину вже використано в цій грі</p>
+                        : extendDiscussion && myRole && !currentPlayerIsDead ?
+                        <button type="button" onClick={extendDiscussion}
+                            disabled={minuteBusy || isPaused || !timer}
+                            className="mt-2 rounded-lg border border-amber-300 px-3 py-2 text-amber-200 disabled:opacity-50">
+                            +60 с для всіх · раз за гру
+                        </button> : null)}
                 </div>
 
                 <div className="mb-6">
@@ -155,7 +167,10 @@ export function RoomSidebar({
                     ) : null}
                 </div>
 
-                <ActionPanel
+                {room.players.length >= 9 && isAdmin && !winner ? (
+                    <p className="mb-4 text-sm text-yellow-300">Ви ведучий. Керуйте фазами без участі у голосуванні.</p>
+                ) : <ActionPanel
+                    key={phaseStart}
                     phase={room.phase}
                     myRole={myRole}
                     myUserId={
@@ -165,7 +180,7 @@ export function RoomSidebar({
                         currentPlayerIsDead
                     }
                     players={
-                        room.players
+                        room.players.filter(p => room.players.length < 9 || p.id !== room.adminId)
                     }
                     voteTally={
                         voteTally
@@ -178,7 +193,7 @@ export function RoomSidebar({
                         onNightAction
                     }
                     onVote={onVote}
-                />
+                />}
 
                 <PlayerList
                     players={room.players}
@@ -194,11 +209,7 @@ export function RoomSidebar({
                 <AdminControls
                     isPaused={isPaused}
                     roomPhase={room.phase}
-                    onPause={() =>
-                        setIsPaused(
-                            (value) => !value
-                        )
-                    }
+                    onPause={onPause}
                     onRepeatPhase={
                         handleRepeatPhase
                     }
@@ -209,13 +220,15 @@ export function RoomSidebar({
                 />
             ) : null}
 
-            <LocalCamera
+            {room.phase === 'night' ? (
+                <p className="p-4 text-sm text-gray-300">Ніч. Камери й мікрофони вимкнено до ранку.</p>
+            ) : <LocalCamera
                 localStream={localStream}
                 mediaError={mediaError}
                 currentPlayerIsDead={
                     currentPlayerIsDead
                 }
-            />
+            />}
         </aside>
     );
 }

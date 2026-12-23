@@ -36,7 +36,8 @@ export const GAME_PHASES: PhaseConfig[] = [
     {
         key: 'discussion',
         name: 'Думки гравців',
-        hasTimer: true, // адмін вручну керує, згодом обробимо це
+        duration: 60,
+        hasTimer: true,
     },
     {
         key: 'defense',
@@ -47,7 +48,7 @@ export const GAME_PHASES: PhaseConfig[] = [
     {
         key: 'voting',
         name: 'Голосування',
-        duration: 5,
+        duration: 60,
         hasTimer: true,
     },
     {

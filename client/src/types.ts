@@ -33,6 +33,7 @@ export type RoomStatus =
     | 'finished';
 
 export interface Player {
+    appearance?: unknown;
     id: string;
     name: string;
     alive: boolean;

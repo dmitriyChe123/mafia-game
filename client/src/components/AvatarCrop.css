@@ -1,0 +1,7 @@
+.avatarCrop{margin:16px 0;text-align:center}
+.avatarCrop input[type=file]{display:none}
+.avatarCrop canvas{display:block;width:min(100%,256px);aspect-ratio:1;margin:18px auto;border-radius:50%;box-shadow:0 0 0 2px var(--gold,#ebc58d);touch-action:none;cursor:grab}
+.avatarCrop canvas:active{cursor:grabbing}
+.avatarCrop button{padding:10px 16px;border:1px solid #5a6270;color:var(--gold,#ebc58d);border-radius:10px;margin:4px}
+.avatarCrop input[type=range]{padding:0;accent-color:var(--gold,#ebc58d);height:32px;max-width:300px;margin:auto;cursor:pointer}
+.avatarCrop p[role=alert]{color:#ffb6a6}

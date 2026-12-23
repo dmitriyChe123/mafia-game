@@ -1,6 +1,7 @@
 import { Routes, Route, useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import Lobby from './components/Lobby';
+import Dashboard from './components/Dashboard';
 import Auth from './components/Auth';
 import { Room } from './components/Room';
 import { RoomState } from './types';
@@ -83,6 +84,7 @@ export default function App() {
 
     return (
         <Routes>
+            <Route path="/dashboard" element={<Dashboard />} />
             <Route
                 path="/"
                 element={

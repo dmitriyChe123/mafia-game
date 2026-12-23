@@ -2,6 +2,7 @@ import { Player } from '../../types';
 import { VideoTile } from './VideoTile';
 
 interface RoomTableProps {
+    appearance?: unknown;
     players: Player[];
     currentUserId: string | null;
     isAdmin: boolean;
@@ -19,54 +20,17 @@ interface RoomTableProps {
 }
 
 export function RoomTable({
+                              appearance,
                               players,
                               currentUserId,
                               adminId,
                               isAdmin,
-                              isSmallRoom,
                               loadingPlayers,
                               getPlayerStream,
                               handleMakeAdmin,
                               transferringAdminId,
                               roomPhase,
                           }: RoomTableProps) {
-
-
-
-
-    const roomAdmin = adminId
-        ? players.find((player) => player.id === adminId)
-        : undefined;
-
-    const normalPlayers = roomAdmin
-        ? players.filter(
-            (player) => player.id !== roomAdmin.id
-        )
-        : players;
-
-    // ==================================================
-    // RESPONSIVE LAYOUT
-    //
-    // Кількість гравців у грі — від 8 (Small) до 11
-    // (Large) + адмін окремо. Замість двох фіксованих
-    // варіантів (3/4 колонки) підбираємо кількість
-    // колонок під фактичну кількість "звичайних"
-    // гравців, щоб сітка не розповзалась і не
-    // виглядала добре лише для одного розміру кімнати.
-    // ==================================================
-
-    const columnsByCount = (count: number) => {
-        if (count <= 2) return 2;
-        if (count <= 4) return 2;
-        if (count <= 6) return 3;
-        if (count <= 9) return 3;
-        return 4;
-    };
-
-    const gridColumns = columnsByCount(
-        normalPlayers.length
-    );
-
     if (loadingPlayers) {
         return (
             <main className="flex min-w-0 flex-1 items-center justify-center overflow-auto p-6">
@@ -87,60 +51,30 @@ export function RoomTable({
         );
     }
 
+    const seats = [...players].sort((a,b) =>
+        Number(b.id === adminId) - Number(a.id === adminId));
     return (
-        <main className="flex min-w-0 flex-1 items-center justify-center overflow-auto p-6">
-            <div
-                className="grid w-full max-w-5xl items-center justify-items-center gap-4"
-                style={{
-                    gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
-                }}
-            >
-                {normalPlayers.map(
-                    (player) => (
-                        <VideoTile
-                            key={player.id}
-                            player={player}
-                            isMe={
-                                player.id ===
-                                currentUserId
-                            }
-                            isAdmin={isAdmin}
-                            isRoomAdmin={false}
-                            stream={getPlayerStream(
-                                player
-                            )}
-                            canTransferAdmin={
-                                isAdmin &&
-                                roomPhase ===
-                                'lobby'
-                            }
-                            onMakeAdmin={
-                                handleMakeAdmin
-                            }
-                            transferringAdmin={
-                                transferringAdminId ===
-                                player.id
-                            }
-                        />
-                    )
-                )}
-
-                {roomAdmin ? (
-                    <VideoTile
-                        key={`admin-${roomAdmin.id}`}
-                        player={roomAdmin}
-                        isMe={
-                            roomAdmin.id ===
-                            currentUserId
-                        }
-                        isAdmin={isAdmin}
-                        isRoomAdmin
-                        stream={getPlayerStream(
-                            roomAdmin
-                        )}
-                        large
-                    />
-                ) : null}
+        <main className="salon">
+            <div className="felt" aria-hidden="true"><span>♦<br/>MAFIA</span></div>
+            <div className="seats" data-dense={seats.length > 8}>
+                {seats.map((player, i) => {
+                    const angle = (i / seats.length) * 2 * Math.PI;
+                    const host = player.id === adminId;
+                    return (
+                        <div key={player.id} className="seat" style={{
+                            left: (50 + 39 * Math.sin(angle)) + '%',
+                            top: (50 - 37 * Math.cos(angle)) + '%',
+                        }}>
+                            <VideoTile appearance={appearance} player={player} isMe={player.id === currentUserId}
+                                isRoomAdmin={host} large={host}
+                                stream={getPlayerStream(player)}
+                                canTransferAdmin={!host && isAdmin && roomPhase === 'lobby'}
+                                onMakeAdmin={handleMakeAdmin}
+                                transferringAdmin={transferringAdminId === player.id}
+                            />
+                        </div>
+                    );
+                })}
             </div>
         </main>
     );
